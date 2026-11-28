@@ -14,7 +14,8 @@ public class Teleop extends LinearOpMode {
     @Override
     public void runOpMode() {
         HardwarePushbot robot = new HardwarePushbot(hardwareMap);
-        telemetry.addLine("Left stick: move | Right stick X: turn | A/B: intake forward/reverse");
+        telemetry.addLine("Drive: left stick move, right stick X turn");
+        telemetry.addLine("A: toggle intake OUT | B: toggle intake IN");
         telemetry.addLine("LB: toggle slow | RB: toggle 90-degree snap | Back: toggle brake/coast");
         telemetry.update();
         waitForStart();
@@ -82,7 +83,7 @@ public class Teleop extends LinearOpMode {
             telemetry.addData("Slow mode", slowMode ? "ON" : "OFF");
             telemetry.addData("90-degree snap", snapMode ? "ON" : "OFF");
             telemetry.addData("Zero-power behavior", brakeEnabled ? "BRAKE" : "FLOAT");
-            telemetry.addData("Intake", intakeMode > 0 ? "FORWARD" : intakeMode < 0 ? "REVERSE" : "OFF");
+            telemetry.addData("Intake", intakeMode > 0 ? "OUT" : intakeMode < 0 ? "IN" : "OFF");
             telemetry.addData("Heading", "%.1f deg", Math.toDegrees(robot.headingRadians()));
             telemetry.update();
         }

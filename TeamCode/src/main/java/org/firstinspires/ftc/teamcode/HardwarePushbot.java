@@ -31,7 +31,7 @@ public class HardwarePushbot {
         imu.resetYaw();
 
         // Adjust these four directions to match the motor mounting and wiring.
-        frontLeft.setDirection(DcMotorSimple.Direction.REVERSE); // a
+        frontLeft.setDirection(DcMotorSimple.Direction.FORWARD); // a (replaced motor runs opposite)
         frontRight.setDirection(DcMotorSimple.Direction.FORWARD); // b
         backLeft.setDirection(DcMotorSimple.Direction.FORWARD); // c
         backRight.setDirection(DcMotorSimple.Direction.REVERSE); // d
