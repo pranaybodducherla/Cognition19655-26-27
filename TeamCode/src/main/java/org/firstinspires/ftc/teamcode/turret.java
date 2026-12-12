@@ -7,6 +7,7 @@ import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
+import com.qualcomm.robotcore.hardware.PwmControl;
 import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.util.Range;
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
@@ -15,14 +16,24 @@ import org.firstinspires.ftc.robotcore.external.navigation.Pose3D;
 /** Standalone turret, linear-adjuster, and outtake test OpMode. */
 @TeleOp(name = "Turret Set up", group = "Test")
 public class turret extends LinearOpMode {
-    private static final double SERVO_STEP_PER_SECOND = 0.35;
+    private static final double TURRET_MANUAL_RATE_PER_SECOND = 0.06;
     private static final double LINEAR_SERVO_STROKE_MM = 30.0;
     private static final double OUTTAKE_POWER_STEP_PER_SECOND = 0.5;
     private static final double OUTTAKE_POWER_DEFAULT = 0.5;
-    private static final double AIM_POSITION_PER_DEGREE = 0.0035;
-    private static final double AIM_MAX_STEP = 0.02;
+    private static final double AIM_RATE_PER_DEGREE = 0.004;
+    private static final double AIM_MAX_RATE = 0.03;
     private static final double AIM_DEADBAND_DEGREES = 1.5;
     private static final int LIMELIGHT_APRILTAG_PIPELINE = 0;
+    // Match the Axon programmer settings shown: 500-2500 us and 180 degrees total.
+    // These bounds are +/-30 degrees from the commanded startup center, assuming
+    // a direct 1:1 linkage between servo rotation and turret rotation.
+    private static final double TURRET_START_POSITION = 0.5;
+    private static final double TURRET_SERVO_RANGE_DEGREES = 180.0;
+    private static final double TURRET_LIMIT_DEGREES = 30.0;
+    private static final double TURRET_MIN_POSITION = TURRET_START_POSITION
+            - TURRET_LIMIT_DEGREES / TURRET_SERVO_RANGE_DEGREES;
+    private static final double TURRET_MAX_POSITION = TURRET_START_POSITION
+            + TURRET_LIMIT_DEGREES / TURRET_SERVO_RANGE_DEGREES;
     // BIOBUZZ HIVE target. Leave disabled until the actual shot target/IDs are confirmed.
     // The 2026-27 field uses AprilTag clusters; IDs can be read in telemetry while testing.
     private static final boolean FILTER_TAG_IDS = false;
@@ -43,7 +54,7 @@ public class turret extends LinearOpMode {
         Limelight3A limelight = optionalLimelight();
 
 
-        double turretPosition = 0.5;
+        double turretPosition = TURRET_START_POSITION;
         double adjustPosition = 0.5;
         double outtakePower = OUTTAKE_POWER_DEFAULT;
         int outtakeMode = 0; // 0=off, 1=forward, -1=reverse
@@ -53,6 +64,11 @@ public class turret extends LinearOpMode {
         boolean autoEnabled = false;
         long previousTime = System.nanoTime();
 
+        turretServo.setPosition(turretPosition);
+        turretServo.getController().pwmEnable();
+        if (turretServo instanceof PwmControl) {
+            ((PwmControl) turretServo).setPwmRange(new PwmControl.PwmRange(500, 2500));
+        }
         turretServo.setPosition(turretPosition);
         adjustServo.setPosition(adjustPosition);
         outtake.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
@@ -76,15 +92,12 @@ public class turret extends LinearOpMode {
             long now = System.nanoTime();
             double dt = Math.min((now - previousTime) / 1_000_000_000.0, 0.1);
             previousTime = now;
-            double step = SERVO_STEP_PER_SECOND * dt;
-
+            double adjustStep = 0.35 * dt;
             double manualTurret = (gamepad1.dpad_right ? 1.0 : 0.0)
                     - (gamepad1.dpad_left ? 1.0 : 0.0);
-            if (manualTurret != 0) {
-                turretPosition += manualTurret * step;
-            }
-            if (gamepad1.dpad_up) adjustPosition += step;
-            if (gamepad1.dpad_down) adjustPosition -= step;
+            turretPosition += manualTurret * TURRET_MANUAL_RATE_PER_SECOND * dt;
+            if (gamepad1.dpad_up) adjustPosition += adjustStep;
+            if (gamepad1.dpad_down) adjustPosition -= adjustStep;
 
             boolean rightBumperPressed = gamepad1.right_bumper && !previousRightBumper;
             if (rightBumperPressed && limelight != null) autoEnabled = !autoEnabled;
@@ -114,16 +127,14 @@ public class turret extends LinearOpMode {
             }
 
             boolean targetUsable = selectedTag != null;
-            if (autoEnabled && manualTurret == 0 && targetUsable) {
-                double tx = selectedTagTx;
-                if (Math.abs(tx) > AIM_DEADBAND_DEGREES) {
-                    double positionChange = Range.clip(tx * AIM_POSITION_PER_DEGREE,
-                            -AIM_MAX_STEP, AIM_MAX_STEP);
-                    // Reverse this sign if a right-side target makes the turret turn farther right.
-                    turretPosition -= positionChange;
-                }
+            if (autoEnabled && manualTurret == 0 && targetUsable
+                    && Math.abs(selectedTagTx) > AIM_DEADBAND_DEGREES) {
+                double aimRate = Range.clip(selectedTagTx * AIM_RATE_PER_DEGREE,
+                        -AIM_MAX_RATE, AIM_MAX_RATE);
+                turretPosition -= aimRate * dt;
             }
-            turretPosition = Range.clip(turretPosition, 0.0, 1.0);
+            turretPosition = Range.clip(turretPosition,
+                    TURRET_MIN_POSITION, TURRET_MAX_POSITION);
             adjustPosition = Range.clip(adjustPosition, 0.0, 1.0);
             turretServo.setPosition(turretPosition);
             adjustServo.setPosition(adjustPosition);
@@ -156,6 +167,8 @@ public class turret extends LinearOpMode {
 
             double estimatedExtensionMm = adjustPosition * LINEAR_SERVO_STROKE_MM;
             telemetry.addData("Turret command", "%.3f", turretPosition);
+            telemetry.addData("Turret command limits", "%.4f to %.4f",
+                    TURRET_MIN_POSITION, TURRET_MAX_POSITION);
             telemetry.addData("Adjust command", "%.3f", adjustPosition);
             telemetry.addData("Adjust estimated extension", "%.1f / %.1f mm",
                     estimatedExtensionMm, LINEAR_SERVO_STROKE_MM);
