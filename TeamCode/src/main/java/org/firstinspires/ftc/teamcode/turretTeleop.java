@@ -1,0 +1,262 @@
+package org.firstinspires.ftc.teamcode;
+
+import com.qualcomm.hardware.limelightvision.LLResult;
+import com.qualcomm.hardware.limelightvision.LLResultTypes;
+import com.qualcomm.hardware.limelightvision.Limelight3A;
+import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
+import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
+import com.qualcomm.robotcore.hardware.DcMotor;
+import com.qualcomm.robotcore.hardware.DcMotorEx;
+import com.qualcomm.robotcore.hardware.Servo;
+import com.qualcomm.robotcore.util.Range;
+import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
+import org.firstinspires.ftc.robotcore.external.navigation.Pose3D;
+
+/** Combined mecanum drive, turret, intake, transfer, Limelight, and outtake TeleOp. */
+@TeleOp(name = "Mecanum + Turret TeleOp", group = "TeleOp")
+public class turretTeleop extends LinearOpMode {
+    private static final double TURN_DEADBAND = 0.08;
+    private static final double SNAP_KP = 1.8;
+    private static final double SNAP_MAX_TURN = 0.45;
+    private static final double SNAP_TOLERANCE = Math.toRadians(2.0);
+    private static final double TURRET_MANUAL_MAX_RATE = 0.12;
+    private static final double TURRET_STICK_DEADBAND = 0.04;
+    private static final double OUTTAKE_POWER_STEP_PER_SECOND = 0.5;
+    private static final double OUTTAKE_POWER_DEFAULT = 0.5;
+    // Turret limits: +/-30 degrees from center. This assumes the Axon is programmed
+    // for 180 degrees total travel and the turret linkage is 1:1. Adjust the range
+    // constant if the servo programmer or gear ratio changes that mapping.
+    private static final double TURRET_CENTER_POSITION = 0.5;
+    private static final double TURRET_SERVO_RANGE_DEGREES = 180.0;
+    private static final double TURRET_LIMIT_DEGREES = 30.0;
+    private static final double TURRET_MIN_POSITION = TURRET_CENTER_POSITION
+            - TURRET_LIMIT_DEGREES / TURRET_SERVO_RANGE_DEGREES;
+    private static final double TURRET_MAX_POSITION = TURRET_CENTER_POSITION
+            + TURRET_LIMIT_DEGREES / TURRET_SERVO_RANGE_DEGREES;
+    private static final double AIM_RATE_PER_DEGREE = 0.012;
+    private static final double AIM_MAX_RATE = 0.12;
+    private static final double AIM_DEADBAND_DEGREES = 1.5;
+    private static final int LIMELIGHT_APRILTAG_PIPELINE = 0;
+
+    // Tune with measured shots. Distance is camera-space forward distance in meters.
+    private static final double NEAR_DISTANCE_M = 1.0;
+    private static final double NEAR_SHOOTER_POWER = 0.5;
+    private static final double FAR_DISTANCE_M = 3.0;
+    private static final double FAR_SHOOTER_POWER = 0.8;
+
+    @Override
+    public void runOpMode() {
+        HardwarePushbot robot = new HardwarePushbot(hardwareMap);
+        Servo turretServo = hardwareMap.get(Servo.class, "turret");
+        DcMotorEx outtake = hardwareMap.get(DcMotorEx.class, "outtake");
+        DcMotor transfer = hardwareMap.get(DcMotor.class, "transfer");
+        Limelight3A limelight = optionalLimelight();
+
+        double turretPosition = TURRET_CENTER_POSITION;
+        double outtakePower = OUTTAKE_POWER_DEFAULT;
+        int outtakeMode = 0;
+        int transferMode = 0;
+        int intakeMode = 0;
+        boolean slowMode = false;
+        boolean snapMode = false;
+        boolean brakeEnabled = true;
+        boolean autoEnabled = false;
+        boolean wasManuallyTurning = false;
+        boolean previousLeftBumper = false;
+        boolean previousRightBumper = false;
+        boolean previousBack = false;
+        boolean previousA = false;
+        boolean previousB = false;
+        boolean previousX = false;
+        boolean previousY = false;
+        boolean previousRightStickButton = false;
+        boolean previousLeftBumper2 = false;
+        boolean previousRightBumper2 = false;
+        double snapHeading = 0;
+        long previousTime = System.nanoTime();
+
+        turretServo.setPosition(turretPosition);
+        outtake.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+        outtake.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+        outtake.setPower(0);
+        transfer.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+        transfer.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+        transfer.setPower(0);
+        if (limelight != null) {
+            limelight.setPollRateHz(100);
+            limelight.pipelineSwitch(LIMELIGHT_APRILTAG_PIPELINE);
+            limelight.start();
+        }
+
+        telemetry.addLine("Drive: left stick move, right stick X turn");
+        telemetry.addLine("GAMEPAD 1 drive: left stick move, right stick X turn");
+        telemetry.addLine("G1 LB: slow toggle | G1 RB: 90° snap toggle | G1 Back: brake/coast");
+        telemetry.addLine("GAMEPAD 2: A/B intake OUT/IN toggles | right stick X moves turret");
+        telemetry.addLine("G2 X/Y outtake forward/reverse toggles | RT/LT shooter power");
+        telemetry.addLine("G2 right stick button: Limelight auto aim + distance power toggle");
+        telemetry.addLine("G2 LB/RB: transfer motor forward/reverse toggle | both: stop");
+        telemetry.update();
+        waitForStart();
+
+        while (opModeIsActive()) {
+            long now = System.nanoTime();
+            double dt = Math.min((now - previousTime) / 1_000_000_000.0, 0.1);
+            previousTime = now;
+
+            if (gamepad1.left_bumper && !previousLeftBumper) slowMode = !slowMode;
+            if (gamepad1.right_bumper && !previousRightBumper) {
+                snapMode = !snapMode;
+                wasManuallyTurning = false;
+                if (snapMode) snapHeading = nearestRightAngle(robot.headingRadians());
+            }
+            if (gamepad1.back && !previousBack) {
+                brakeEnabled = !brakeEnabled;
+                robot.setBrakeEnabled(brakeEnabled);
+            }
+            previousLeftBumper = gamepad1.left_bumper;
+            previousRightBumper = gamepad1.right_bumper;
+            previousBack = gamepad1.back;
+
+            boolean aPressed = gamepad2.a && !previousA;
+            boolean bPressed = gamepad2.b && !previousB;
+            if (aPressed && bPressed) intakeMode = 0;
+            else if (aPressed) intakeMode = intakeMode == 1 ? 0 : 1;
+            else if (bPressed) intakeMode = intakeMode == -1 ? 0 : -1;
+            previousA = gamepad2.a;
+            previousB = gamepad2.b;
+
+            double scale = slowMode ? 0.35 : 1.0;
+            double forward = -gamepad1.left_stick_y * scale;
+            double strafe = gamepad1.left_stick_x * scale;
+            double turn = gamepad1.right_stick_x * scale;
+            if (Math.abs(turn) < TURN_DEADBAND) {
+                if (snapMode) {
+                    if (wasManuallyTurning) snapHeading = nearestRightAngle(robot.headingRadians());
+                    double error = wrapRadians(snapHeading - robot.headingRadians());
+                    turn = Math.abs(error) < SNAP_TOLERANCE ? 0
+                            : Range.clip(-SNAP_KP * error, -SNAP_MAX_TURN, SNAP_MAX_TURN);
+                } else turn = 0;
+                wasManuallyTurning = false;
+            } else wasManuallyTurning = true;
+            robot.drive(forward, strafe, turn);
+            robot.runIntake(intakeMode);
+
+            double manualTurret = gamepad2.right_stick_x;
+            if (Math.abs(manualTurret) < TURRET_STICK_DEADBAND) {
+                manualTurret = 0;
+            } else {
+                // Linear response starts moving as soon as the stick clears deadband;
+                // no quadratic ramp-up delay.
+                double normalized = (Math.abs(manualTurret) - TURRET_STICK_DEADBAND)
+                        / (1.0 - TURRET_STICK_DEADBAND);
+                manualTurret = Math.signum(manualTurret) * normalized;
+                turretPosition += manualTurret * TURRET_MANUAL_MAX_RATE * dt;
+            }
+
+            boolean transferForwardPressed = gamepad2.left_bumper && !previousLeftBumper2;
+            boolean transferReversePressed = gamepad2.right_bumper && !previousRightBumper2;
+            if (transferForwardPressed && transferReversePressed) transferMode = 0;
+            else if (transferForwardPressed) transferMode = transferMode == 1 ? 0 : 1;
+            else if (transferReversePressed) transferMode = transferMode == -1 ? 0 : -1;
+            previousLeftBumper2 = gamepad2.left_bumper;
+            previousRightBumper2 = gamepad2.right_bumper;
+            transfer.setPower(transferMode);
+
+            boolean autoButton = gamepad2.right_stick_button;
+            if (autoButton && !previousRightStickButton && limelight != null) autoEnabled = !autoEnabled;
+            previousRightStickButton = autoButton;
+
+            LLResult vision = limelight == null ? null : limelight.getLatestResult();
+            LLResultTypes.FiducialResult selectedTag = null;
+            double targetDistanceM = Double.NaN;
+            double targetTx = Double.NaN; 
+            if (vision != null && vision.isValid()) {
+                for (LLResultTypes.FiducialResult tag : vision.getFiducialResults()) {
+                    Pose3D pose = tag.getTargetPoseCameraSpace();
+                    if (pose == null) continue;
+                    double distance = pose.getPosition().toUnit(DistanceUnit.METER).z;
+                    if (!Double.isFinite(distance) || distance <= 0) continue;
+                    if (selectedTag == null || distance < targetDistanceM) {
+                        selectedTag = tag;
+                        targetDistanceM = distance;
+                        targetTx = tag.getTargetXDegrees();
+                    }
+                }
+            }
+
+            boolean targetUsable = selectedTag != null;
+            if (autoEnabled && manualTurret == 0 && targetUsable
+                    && Math.abs(targetTx) > AIM_DEADBAND_DEGREES) {
+                // Limit auto-aim by position per second, then scale by elapsed time.
+                // This avoids large per-loop jumps that can slam the turret to an end.
+                double aimRate = Range.clip(targetTx * AIM_RATE_PER_DEGREE,
+                        -AIM_MAX_RATE, AIM_MAX_RATE);
+                turretPosition -= aimRate * dt;
+            }
+            turretPosition = Range.clip(turretPosition,
+                    TURRET_MIN_POSITION, TURRET_MAX_POSITION);
+            turretServo.setPosition(turretPosition);
+
+            outtakePower = Range.clip(outtakePower
+                    + (gamepad2.right_trigger - gamepad2.left_trigger)
+                    * OUTTAKE_POWER_STEP_PER_SECOND * dt, 0.0, 1.0);
+            boolean automaticPower = autoEnabled && targetUsable;
+            if (automaticPower) {
+                double fraction = Range.clip((targetDistanceM - NEAR_DISTANCE_M)
+                        / (FAR_DISTANCE_M - NEAR_DISTANCE_M), 0.0, 1.0);
+                outtakePower = Range.clip(NEAR_SHOOTER_POWER
+                        + fraction * (FAR_SHOOTER_POWER - NEAR_SHOOTER_POWER), 0.0, 1.0);
+            }
+
+            boolean xPressed = gamepad2.x && !previousX;
+            boolean yPressed = gamepad2.y && !previousY;
+            if (xPressed && yPressed) outtakeMode = 0;
+            else if (xPressed) outtakeMode = outtakeMode == 1 ? 0 : 1;
+            else if (yPressed) outtakeMode = outtakeMode == -1 ? 0 : -1;
+            previousX = gamepad2.x;
+            previousY = gamepad2.y;
+            outtake.setPower(outtakeMode * outtakePower);
+
+            telemetry.addData("Slow mode", slowMode ? "ON" : "OFF");
+            telemetry.addData("90-degree snap", snapMode ? "ON" : "OFF");
+            telemetry.addData("Drive brake", brakeEnabled ? "BRAKE" : "FLOAT");
+            telemetry.addData("Heading", "%.1f°", Math.toDegrees(robot.headingRadians()));
+            telemetry.addData("Intake", intakeMode > 0 ? "OUT" : intakeMode < 0 ? "IN" : "OFF");
+            telemetry.addData("Auto aim + power", autoEnabled ? "ON" : limelight == null ? "NO LIMELIGHT" : "OFF");
+            telemetry.addData("Tags detected", vision == null ? 0 : vision.getFiducialResults().size());
+            telemetry.addData("Selected tag", selectedTag == null ? "none" : selectedTag.getFiducialId());
+            telemetry.addData("Tag offset", Double.isFinite(targetTx) ? String.format("%.1f°", targetTx) : "n/a");
+            telemetry.addData("Tag distance", Double.isFinite(targetDistanceM)
+                    ? String.format("%.2f m", targetDistanceM) : "n/a");
+            telemetry.addData("Outtake", outtakeMode > 0 ? "FORWARD" : outtakeMode < 0 ? "REVERSE" : "OFF");
+            telemetry.addData("Outtake power", "%.2f (%s)", outtakePower, automaticPower ? "auto" : "manual");
+            telemetry.addData("Transfer", transferMode > 0 ? "FORWARD" : transferMode < 0 ? "REVERSE" : "OFF");
+            telemetry.addData("Transfer power", transferMode);
+            telemetry.update();
+        }
+
+        robot.stop();
+        robot.runIntake(0);
+        outtake.setPower(0);
+        transfer.setPower(0);
+        if (limelight != null) limelight.stop();
+    }
+
+    private Limelight3A optionalLimelight() {
+        try {
+            return hardwareMap.get(Limelight3A.class, "limelight");
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private static double nearestRightAngle(double heading) {
+        return Math.rint(heading / (Math.PI / 2.0)) * (Math.PI / 2.0);
+    }
+
+    private static double wrapRadians(double angle) {
+        while (angle > Math.PI) angle -= 2.0 * Math.PI;
+        while (angle < -Math.PI) angle += 2.0 * Math.PI;
+        return angle;
+    }
+}
