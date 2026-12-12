@@ -10,7 +10,8 @@ import com.qualcomm.robotcore.util.Range;
 public class TurretActuatorTest extends LinearOpMode {
     private static final double START_POSITION = 0.5;
     private static final double LINEAR_SERVO_STROKE_MM = 30.0;
-    private static final double ADJUST_STEP = 0.01;
+    // 0.05 of a 30 mm stroke is about 1.5 mm per button press.
+    private static final double ADJUST_STEP = 0.05;
 
     @Override
     public void runOpMode() {
@@ -21,7 +22,7 @@ public class TurretActuatorTest extends LinearOpMode {
 
         adjust.setPosition(position);
         telemetry.addLine("Adjust servo opening test for yellow balls");
-        telemetry.addLine("Press D-pad up/down to adjust; each press changes 0.01.");
+        telemetry.addLine("Press D-pad up/down to adjust; each press changes 0.05 (~1.5 mm).");
         telemetry.addLine("Check the opening with a yellow ball; record the useful setting.");
         telemetry.update();
         waitForStart();
